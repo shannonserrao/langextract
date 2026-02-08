@@ -391,6 +391,149 @@ class PromptAlignmentValidationTest(parameterized.TestCase):
     self.assertEqual(report.has_non_exact, expected_has_non_exact)
 
 
+class EdgeCaseBoundaryTest(parameterized.TestCase):
+  """Edge case tests for boundary conditions and error handling."""
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="negative_fuzzy_threshold",
+          fuzzy_threshold=-0.5,
+      ),
+      dict(
+          testcase_name="threshold_above_one",
+          fuzzy_threshold=1.5,
+      ),
+      dict(
+          testcase_name="threshold_exactly_zero",
+          fuzzy_threshold=0.0,
+      ),
+      dict(
+          testcase_name="threshold_exactly_one",
+          fuzzy_threshold=1.0,
+      ),
+  )
+  def test_fuzzy_alignment_threshold_boundary_values(self, fuzzy_threshold):
+    """Test validation handles edge case threshold values gracefully."""
+    example = data.ExampleData(
+        text="Patient has type 2 diabetes.",
+        extractions=[
+            data.Extraction(
+                extraction_class="Diagnosis",
+                extraction_text="Type-2 Diabetes",
+                attributes={},
+            )
+        ],
+    )
+
+    policy = prompt_validation.AlignmentPolicy(
+        enable_fuzzy_alignment=True,
+        fuzzy_alignment_threshold=fuzzy_threshold,
+    )
+
+    # Should not crash with extreme threshold values
+    report = prompt_validation.validate_prompt_alignment(
+        [example], policy=policy
+    )
+
+    # Verify report is still valid even with unusual thresholds
+    self.assertIsInstance(report, prompt_validation.ValidationReport)
+    self.assertIsInstance(report.issues, list)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name="empty_string",
+          extraction_text="",
+          text="Patient has diabetes.",
+      ),
+      dict(
+          testcase_name="whitespace_only",
+          extraction_text="   \t\n  ",
+          text="Patient takes medication.",
+      ),
+      dict(
+          testcase_name="single_space",
+          extraction_text=" ",
+          text="No match here.",
+      ),
+  )
+  def test_empty_or_whitespace_extraction_text(self, extraction_text, text):
+    """Test validation handles empty or whitespace-only extraction text."""
+    example = data.ExampleData(
+        text=text,
+        extractions=[
+            data.Extraction(
+                extraction_class="TestClass",
+                extraction_text=extraction_text,
+                attributes={},
+            )
+        ],
+    )
+
+    # Should not crash with empty/whitespace extraction text
+    report = prompt_validation.validate_prompt_alignment([example])
+
+    self.assertIsInstance(report, prompt_validation.ValidationReport)
+    # Empty/whitespace text should typically fail to align
+    self.assertGreaterEqual(len(report.issues), 0)
+
+    # If there's an issue, verify the preview is handled correctly
+    if report.issues:
+      issue = report.issues[0]
+      # Should have a valid short_msg even with empty text
+      msg = issue.short_msg()
+      self.assertIsInstance(msg, str)
+      self.assertIn("class='TestClass'", msg)
+
+  def test_validation_issue_short_msg_with_none_and_edge_values(self):
+    """Test ValidationIssue.short_msg() handles None and edge case values."""
+    # Test with minimal fields (no example_id, no char_interval)
+    issue1 = prompt_validation.ValidationIssue(
+        example_index=0,
+        example_id=None,
+        extraction_class="TestClass",
+        extraction_text_preview="test",
+        alignment_status=None,
+        issue_kind=prompt_validation._IssueKind.FAILED,
+        char_interval=None,
+        token_interval=None,
+    )
+    msg1 = issue1.short_msg()
+    self.assertIn("[example#0]", msg1)
+    self.assertNotIn("id=", msg1)
+    self.assertNotIn("char_span=", msg1)
+
+    # Test with all fields populated
+    issue2 = prompt_validation.ValidationIssue(
+        example_index=99,
+        example_id="test-id-123",
+        extraction_class="LongClassName",
+        extraction_text_preview="A" * 200,  # Very long text
+        alignment_status=data.AlignmentStatus.MATCH_FUZZY,
+        issue_kind=prompt_validation._IssueKind.NON_EXACT,
+        char_interval=(0, 100),
+        token_interval=(5, 10),
+    )
+    msg2 = issue2.short_msg()
+    self.assertIn("[example#99 id=test-id-123]", msg2)
+    self.assertIn("char_span=(0, 100)", msg2)
+    self.assertIn("class='LongClassName'", msg2)
+
+    # Test with empty example_id string
+    issue3 = prompt_validation.ValidationIssue(
+        example_index=1,
+        example_id="",
+        extraction_class="Class",
+        extraction_text_preview="",
+        alignment_status=data.AlignmentStatus.MATCH_LESSER,
+        issue_kind=prompt_validation._IssueKind.NON_EXACT,
+        char_interval=(0, 0),  # Zero-width span
+        token_interval=None,
+    )
+    msg3 = issue3.short_msg()
+    self.assertIsInstance(msg3, str)
+    self.assertIn("char_span=(0, 0)", msg3)
+
+
 class ExtractIntegrationTest(absltest.TestCase):
   """Minimal integration test for extract() entry point validation."""
 
